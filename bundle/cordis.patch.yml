@@ -1,0 +1,3 @@
+- insert:
+    - id: modu-writer
+      name: '@local/modu-writer'
