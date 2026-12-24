@@ -1,0 +1,34 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const { readerSegments, readerVoices, readerTransport } = vm.runInNewContext(fs.readFileSync(require.resolve('../src/reader.js'), 'utf8')+'\n({readerSegments,readerVoices,readerTransport})')
+
+test('Chinese and English punctuation, selection bounds and decimal points',()=>{
+  const text = '甲 “去哪儿？！”\n\n去码头。\nAt 3.2. Yes! 乙'
+  const slices = Array.from(readerSegments(text,2,text.length-1),s=>text.slice(s.start,s.end))
+  assert.deepEqual(slices,['“去哪儿？！”','去码头。','At 3.2.','Yes!'])
+  assert.equal(readerSegments('  \n\n').length,0)
+})
+test('long unpunctuated passages retain supplementary characters',()=>{
+  const text='雨'.repeat(139)+'🌧'+'风'.repeat(142)
+  const slices=Array.from(readerSegments(text),s=>text.slice(s.start,s.end))
+  assert.equal(slices.join(''),text);assert.equal(slices.length,3);assert.ok(slices[0].endsWith('🌧'))
+})
+test('voices may load later; strictly local voices only, Chinese first',()=>{
+  let list=[]; const synth={getVoices:()=>list}
+  assert.equal(readerVoices(synth).length,0)
+  list=[{lang:'zh',localService:false},{lang:'zh'},{lang:'en',localService:true},{lang:'zh-CN',localService:true}]
+  assert.deepEqual(readerVoices(synth).map(v=>v.lang),['zh-CN','en'])
+})
+test('explicit local voice, rate and volume; canceled callbacks cannot advance',()=>{
+  const queue=[],errors=[];let ended=0
+  const synth={speak:u=>queue.push(u),cancel:()=>queue.at(-1).onerror({error:'canceled'})}
+  const audio=readerTransport(synth,class {constructor(text){this.text=text}})
+  const voice={lang:'zh-CN',localService:true}
+  const play=v=>audio.play('渡口',v,1.2,0.5,()=>ended++,msg=>errors.push(msg))
+  play({localService:false});assert.equal(queue.length,0);assert.equal(errors.length,1)
+  play(voice);play(voice);assert.equal(queue[0].voice,voice);assert.equal(queue[0].rate,1.2);assert.equal(queue[0].volume,0.5)
+  queue[0].onend();assert.equal(ended,0);queue[1].onend();assert.equal(ended,1);assert.equal(errors.length,1)
+  play(voice);audio.cancel();queue[2].onend();assert.equal(ended,1)
+})

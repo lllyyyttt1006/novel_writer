@@ -9,7 +9,7 @@ test('patch and client refer to the same bundle', () => {
   assert.ok(read('bundle/'+pkg.dsh.bundle.patch).includes(`name: '${pkg.name}'`));
   const client = read('bundle/'+pkg.exports['./client']);
   assert.ok(client.includes(`id: '${pkg.name}'`));
-  for (const file of ['entry','ai','editor']) {
+  for (const file of ['entry','ai','reader','editor']) {
     const source = read(`src/${file}.js`);
     for (const part of source.split('// MODULES')) assert.ok(client.includes(part),`rebuild ${file}`);
   }

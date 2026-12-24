@@ -3,7 +3,7 @@ import {Script} from 'node:vm';
 import {fileURLToPath} from 'node:url';
 process.chdir(fileURLToPath(new URL('.',import.meta.url)));
 const read = path => readFileSync(path,'utf8');
-const client = read('src/entry.js').replace('// MODULES',()=>['ai','editor'].map(name=>read(`src/${name}.js`)).join('\n'));
+const client = read('src/entry.js').replace('// MODULES',()=>['ai','reader','editor'].map(name=>read(`src/${name}.js`)).join('\n'));
 const host = read('src/host.js');
 for (const code of [client,host]) new Script(code);
 for (const file of ['package','locale/en','locale/zh']) JSON.parse(read(`bundle/${file}.json`));

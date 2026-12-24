@@ -29,7 +29,7 @@ function mountEditor(root, ask) {
   const chapter = (name, text = '') => ({ name, text: text.replace(/\r\n?/g, '\n') })
   const fresh = name => ({ name, chapters: [chapter('第一章')], notes: [], style: '', index: 0 })
   const validBook = b => {
-    const entry = e => e && typeof e.name === 'string' && typeof e.text === 'string'
+    const entry = e => e && typeof e.name === 'string' && typeof e.text === 'string' && (e.volume === undefined || typeof e.volume === 'string')
     return b && typeof b.name === 'string' && typeof b.style === 'string' && Array.isArray(b.chapters) && b.chapters.length && b.chapters.every(entry) && Array.isArray(b.notes) && b.notes.every(n => entry(n) && typeof n.include === 'boolean') && Number.isInteger(b.index) && b.chapters[b.index]
   }
   let library = { books: [fresh('未命名作品')], index: 0, size: 18 }
@@ -148,6 +148,7 @@ function mountEditor(root, ask) {
     if (notesTab && !b.notes.length) element('p', nav, '记录人物、设定或伏笔，勾选后供助手参考。', 'quiet')
     const items = notesTab ? b.notes : b.chapters
     items.forEach((entry, i) => {
+      if (!notesTab && entry.volume && entry.volume !== items[i-1]?.volume) element('p', nav, entry.volume, 'quiet')
       const button = action(nav, '', () => {
         if (notesTab) return editNote(entry)
         node.classList.remove('left')
@@ -165,6 +166,7 @@ function mountEditor(root, ask) {
     $('undo').disabled = !undo || undo.target !== current() || current().text !== undo.after
   }
   function draw() {
+    reader.stop()
     $('books').replaceChildren()
     library.books.forEach(b => element('option', $('books'), b.name))
     $('books').selectedIndex = library.index
@@ -180,6 +182,7 @@ function mountEditor(root, ask) {
     element('p', dialog, '当前作品：' + book().name)
     const row = element('div', dialog, '', 'row wrap')
     action(row, '＋ 新建作品', () => named('新建作品', '', name => { library.index = library.books.push(fresh(name)) - 1; notesTab = false }), 'primary')
+    action(row, '导入小说 · TXT / MD', () => filesPanel())
     action(row, '重命名', () => named('重命名作品', book().name, name => { book().name = name }))
     action(row, '删除整部作品', () => remove(book().name, () => {
       library.books.splice(library.index, 1)
@@ -243,55 +246,139 @@ function mountEditor(root, ask) {
     a.href = url; a.download = name.replace(/[\\/:*?"<>|]/g, '_'); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
-  click('files', () => {
+  function decodeNovel(bytes, encoding = 'auto') {
+    const decode = name => new TextDecoder(name, { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n')
+    if (encoding === 'auto') {
+      try { return { text: decode('utf-8'), encoding: 'UTF-8' } }
+      catch { encoding = 'gb18030' }
+    }
+    return { text: decode(encoding), encoding: encoding.toUpperCase() }
+  }
+  function parseNovel(text, fallback) {
+    let name = fallback, volume = '', title = '', fence = '', first = true
+    const chapters = [], lines = []
+    function flush() {
+      const body = lines.join('\n').replace(/^\n+|\n+$/g, '')
+      if (title || body.trim()) {
+        const c = chapter(title || (volume ? '卷首' : chapters.length ? '正文' : name), body)
+        if (volume) c.volume = volume
+        chapters.push(c)
+      }
+      lines.length = 0; title = ''
+    }
+    for (const line of text.split('\n')) {
+      const s = line.trim()
+      if (!s) { lines.push(line); continue }
+      const heading = s.match(/^(#{1,3})\s+(.+)$/)
+      const label = heading ? heading[2].trim() : s
+      const vol = /^(?:第[零〇一二三四五六七八九十百千万两0-9０-９]+卷|卷[零〇一二三四五六七八九十百千万两0-9０-９]+)/.test(label)
+      const ch = /^第[零〇一二三四五六七八九十百千万两0-9０-９]+[章回节]/.test(label)
+      if (first) {
+        first = false
+        const explicit = s.match(/^书名[：:]\s*(.+)$/) || s.match(/^《([^》]+)》$/)
+        if (explicit || (heading?.[1] === '#' && !vol && !ch)) {
+          name = explicit ? explicit[1].trim() : label; continue
+        }
+      }
+      const marker = s.match(/^(`{3,}|~{3,})/)
+      if (marker) {
+        if (!fence) fence = marker[1]
+        else if (s.startsWith(fence) && /^(`+|~+)$/.test(s)) fence = ''
+        lines.push(line); continue
+      }
+      if (!fence && (heading || ((vol || ch) && s.length <= 100))) {
+        flush()
+        if (vol) volume = label
+        else title = label
+      } else lines.push(line)
+    }
+    flush()
+    if (!chapters.length) chapters.push(chapter(name, text))
+    return { name, chapters }
+  }
+  function exportNovel(b, markdown) {
+    const lines = [(markdown ? '# ' : '书名：') + b.name]
+    let volume = ''
+    b.chapters.forEach((c, i) => {
+      if (c.volume && c.volume !== volume) lines.push((markdown ? '## ' : '') + c.volume)
+      volume = c.volume || ''
+      const label = c.name || `第${i+1}章`
+      const prefix = markdown ? (volume ? '### ' : '## ') : /^第[零〇一二三四五六七八九十百千万两0-9０-９]+[章回节]/.test(label) ? '' : `第${i+1}章 `
+      lines.push(prefix + label, c.text)
+    })
+    return lines.join('\n\n')
+  }
+  click('files', () => filesPanel())
+  for (const event of ['dragover', 'drop']) node.addEventListener(event, e => {
+    if (!e.dataTransfer?.types.includes('Files')) return
+    e.preventDefault(); e.stopPropagation()
+    if (event !== 'drop') return
+    if (dialog.open && !dialog.querySelector('input[type=file]')) return
+    filesPanel([...e.dataTransfer.files])
+  })
+  function filesPanel(dropped) {
     panel('导入与导出')
     const b = book()
     element('p', dialog, '书库保存在当前浏览器和站点中，不会自动跨设备同步。清理站点数据前请导出备份。', 'quiet')
     const row = element('div', dialog, '', 'row wrap')
     action(row, '本章 TXT', () => download(current().name + '.txt', current().name + '\n\n' + current().text))
-    action(row, '全书 Markdown', () => download(b.name + '.md', b.chapters.map(c => '## ' + c.name + '\n\n' + c.text).join('\n\n'), 'text/markdown'))
+    action(row, '全书 TXT', () => download(b.name + '.txt', exportNovel(b, false)))
+    action(row, '全书 Markdown', () => download(b.name + '.md', exportNovel(b, true), 'text/markdown'))
     action(row, '书库备份 JSON', () => download('墨渡书库.json', JSON.stringify(library), 'application/json'), 'primary')
-    element('p', dialog, '导入 UTF-8 文本，按「第…章」或 Markdown 二级标题拆章；JSON 备份将追加为新作品，不覆盖当前书库。')
+    element('p', dialog, '拖入或选择一份 TXT / MD 小说，按卷、章和 Markdown 标题拆分。JSON 备份仅追加，不覆盖已有作品。')
     const input = element('input', dialog); input.type = 'file'; input.accept = '.txt,.md,.json'
+    const encoding = element('select', element('label', dialog, '小说编码　'))
+    for (const [id, label] of [['auto','自动识别'],['utf-8','UTF-8'],['gb18030','GB18030 / GBK']]) element('option', encoding, label).value = id
     const info = element('p', dialog, '', 'quiet')
+    info.setAttribute('role', 'status')
+    const preview = element('div', dialog)
+    preview.style.cssText = 'max-height:22vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px'
     const actions = element('div', dialog, '', 'row wrap')
-    input.addEventListener('change', async () => {
-      const file = input.files[0]; actions.replaceChildren(); if (!file) return
+    let selection, revision = 0
+    async function load(files) {
+      selection = files
+      const id = ++revision
+      actions.replaceChildren(); preview.replaceChildren()
+      if (files.length !== 1) { info.textContent = '请一次选择一本小说。'; return }
+      const file = files[0]
+      if (!/\.(txt|md|json)$/i.test(file.name)) { info.textContent = '仅支持 TXT、MD 和 JSON 备份。'; return }
+      const backup = /\.json$/i.test(file.name)
+      encoding.disabled = backup
+      info.textContent = '正在读取 ' + file.name
       try {
-        const text = (await file.text()).replace(/\r\n?/g, '\n')
-        if (!alive || input.files[0] !== file || !input.isConnected) return
+        const bytes = await file.arrayBuffer()
+        if (!alive || id !== revision || !input.isConnected || !dialog.open) return
+        const { text, encoding: used } = decodeNovel(bytes, backup ? 'utf-8' : encoding.value)
+        if (!text.trim() || text.includes('\0')) { info.textContent = '文件为空或不是可识别的文本。'; return }
         const name = file.name.replace(/\.[^.]+$/, '')
         const append = books => {
           library.index = library.books.length
           for (const item of books) library.books.push(item)
           notesTab = false; save(); draw(); dialog.close()
         }
-        if (/\.json$/i.test(file.name)) {
+        if (backup) {
           const { books } = JSON.parse(text)
           if (!Array.isArray(books) || !books.length || !books.every(validBook)) throw Error()
           info.textContent = `${books.length} 部作品`
           action(actions, '追加到书库', () => append(books), 'primary')
         } else {
-          const chapters = []
-          let pos = 0, title = name
-          for (const match of text.matchAll(/^(?:##[ \t]+(.+)|[ \t]*(第[零〇一二三四五六七八九十百千万两0-9]+[章回节].*))$/gm)) {
-            const body = text.slice(pos, match.index)
-            if (pos || body.trim()) chapters.push(chapter(title, body.trim()))
-            title = match[1] || match[2]; pos = match.index + match[0].length
-          }
-          chapters.push(chapter(title, text.slice(pos).trim()))
-          info.textContent = `识别到 ${chapters.length} 章 · ${text.length} 字符`
-          action(actions, '新建作品', () => append([{ ...fresh(name), chapters }]), 'primary')
+          const { name: title, chapters } = parseNovel(text, name)
+          info.textContent = `${file.name} · ${used} · ${text.length} 字符\n《${title}》 · ${chapters.length} 章`
+          preview.textContent = chapters.map((c, i) => `${c.volume && c.volume !== chapters[i-1]?.volume ? c.volume + '\n' : ''}${i+1}. ${c.name}　${c.text.length} 字符`).join('\n') + '\n\n开篇预览：\n' + chapters[0].text.slice(0, 150)
+          action(actions, '新建作品', () => append([{ ...fresh(title), chapters }]), 'primary')
           action(actions, '追加章节', () => {
             b.index = b.chapters.length; for (const item of chapters) b.chapters.push(item)
             notesTab = false; save(); draw(); dialog.close()
           })
           action(actions, '作为资料', () => { b.notes.push({name, text, include:false}); notesTab = true; save(); list(); dialog.close() })
         }
-      } catch { info.textContent = '文件读取失败或备份格式无效，未修改书库。' }
-    })
+      } catch { if (id === revision) info.textContent = backup ? '备份格式无效，未修改书库。' : '读取失败，请检查编码或文件格式。' }
+    }
+    input.addEventListener('change', () => load([...input.files]))
+    encoding.addEventListener('change', () => { if (selection) load(selection) })
+    if (dropped) load(dropped)
     action(dialog, '关闭', () => dialog.close())
-  })
+  }
   const instructions = {
     讨论: '围绕创作要求讨论，区分事实与建议。', 审稿: '列出问题、原文依据和改进建议。', 细纲: '提供章节细纲，标明候选剧情。',
     续写: '从本章末尾接续，只输出新增小说正文。', 润色: '只输出润色后的目标正文，保留原意，不要说明或标记。'
@@ -332,6 +419,7 @@ function mountEditor(root, ask) {
       else action(out, c.kind === '续写' ? '采纳到章末' : '采纳修改', () => {
         if (current() !== c.target || current().text !== c.base) return toast('原文已变化，无法覆盖，请重新生成')
         const insertion = (c.kind === '续写' && c.base ? '\n\n' : '') + c.answer
+        reader.stop()
         editor.setRangeText(insertion, c.start, c.end, 'select')
         current().text = editor.value
         undo = { target: current(), before: c.base, after: editor.value }
@@ -357,12 +445,21 @@ function mountEditor(root, ask) {
   })
   click('undo', () => {
     if (!undo || current() !== undo.target || current().text !== undo.after) return
+    reader.stop()
     current().text = editor.value = undo.before; undo = null; measure(); save(); renderResult(); toast('已撤销采纳')
   })
+  const reader = mountReader(node, {editor, book, current, toast, go(index) {
+    if (!Number.isInteger(index) || !book().chapters[index]) return false
+    book().index = index
+    notesTab = false
+    save(); draw()
+    return true
+  }})
   draw()
   if (!locked) $('saved').textContent = raw === null ? '本浏览器自动保存' : '✓ 已读取本地书库'
   function cleanup() {
     alive = false; clearTimeout(timer)
+    reader.dispose()
     window.removeEventListener('storage', storage); window.removeEventListener('beforeunload', beforeLeave)
     if (dialog.open) dialog.close()
     node.remove()
