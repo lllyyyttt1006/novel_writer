@@ -464,6 +464,7 @@ function mountEditor(root, ask) {
     if (dialog.open) dialog.close()
     node.remove()
   }
+  cleanup.suspend = () => reader.stop()
   cleanup.canClose = () => {
     if (dialog.open) { dialog.close(); return false }
     const risks = []
