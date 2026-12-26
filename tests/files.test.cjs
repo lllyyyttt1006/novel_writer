@@ -6,12 +6,15 @@ const extract = (from, until) => {
   assert.ok(start >= 0 && end > start)
   return src.slice(start,end)
 }
-const {decodeNovel,parseNovel,exportNovel,validBook,fresh} = require('node:vm').runInNewContext([
+const {decodeNovel,parseNovel,exportNovel,validBook,fresh,suggestType} = require('node:vm').runInNewContext([
   extract('const chapter =','let library ='),
   extract('function decodeNovel(',"click('files'"),
-  '({decodeNovel,parseNovel,exportNovel,validBook,fresh})'
+  '({decodeNovel,parseNovel,exportNovel,validBook,fresh,suggestType})'
 ].join('\n'),{TextDecoder})
 
+test('suggest edit-friendly categories for imported notes',()=>{
+  assert.deepEqual(['故事大纲','第八章细纲','人物设定','世界观资料','线索','未分类'].map(suggestType), ['全书大纲','章节细纲','人物设定','世界观','伏笔','其他'])
+})
 test('UTF-8 BOM, CRLF and GBK-compatible Chinese byte sequences',()=>{
   assert.equal(decodeNovel(Buffer.from('\ufeff书名\r\n正文')).text,'书名\n正文')
   const bytes = Buffer.from('d6d0cec4','hex')
